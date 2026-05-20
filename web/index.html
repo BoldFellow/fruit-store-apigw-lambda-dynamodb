@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fruit Store API Client</title>
+  <!--
+    Deployment config — edit these values per environment (templates print them in Outputs).
+    Static HTML has no runtime env vars; replace placeholders after deploy or inject at build time.
+  -->
+  <script>
+    window.FRUIT_STORE_ENV = {
+      amplifyScriptUrl:
+        "https://cdn.jsdelivr.net/npm/aws-amplify@4.3.46/dist/aws-amplify.min.js",
+      awsRegion: "us-east-1",
+      cognitoUserPoolId: "us-east-1_63CuMhbcX",
+      cognitoWebClientId: "2v17h7f41vpjrqcjdnm2h5ug9s",
+      /** Hosted UI hostname only (https:// stripped automatically): your-prefix.accountid.auth.region.amazoncognito.com */
+      cognitoHostedUiDomain: "us-east-163cumhbcx.auth.us-east-1.amazoncognito.com",
+      cognitoOAuthScopes: ["openid", "email", "profile"],
+      cognitoOAuthResponseType: "code",
+      /**
+       * Omit (null): app uses SPA origin + trailing "/" (Amplify Hosted). Cognito Allowed callback/sign-out
+       * URLs must include that EXACT string, including "/" at end, or Hosted UI logout shows /error.
+       */
+      cognitoRedirectSignIn: null,
+      cognitoRedirectSignOut: null,
+      /** Must match Cognito group name used for Admin RBAC */
+      cognitoAdminGroupName: "Admins",
+      /** If true (default), redirects use https://main.{hostname} when the page is hosted on *.amplifyapp.com without the branch label */
+      oauthUseAmplifyMainPrefix: true,
+      /** After load: if logged out + API URL is set, call GET /fruits once */
+      autoLoadCatalogWhenLoggedOut: true,
+      localStorageBaseUrlKey: "fruit_api_base_url",
+      localStorageResponseModeKey: "fruit_api_response_mode"
+    };
+  </script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #111827;
+      --ink: #e5e7eb;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+      --warn: #f59e0b;
+      --border: #334155;
+      --ok: #22c55e;
+      --err: #ef4444;
+      --chip: #1e293b;
+    }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: linear-gradient(160deg, #0f172a, #111827);
+      color: var(--ink);
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+    h1 { margin-top: 0; }
+    .card {
+      background: rgba(17, 24, 39, 0.95);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    input, textarea, button, select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--ink);
+      margin-bottom: 10px;
+    }
+    button {
+      background: var(--accent);
+      color: #052e16;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-secondary {
+      background: var(--warn);
+      color: #1f2937;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 12px;
+    }
+    pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      min-height: 100px;
+    }
+    .small { color: var(--muted); font-size: 13px; }
+    .response-toolbar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .toggle-btn {
+      width: auto;
+      margin: 0;
+      padding: 8px 12px;
+      background: var(--chip);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .toggle-btn.active {
+      background: var(--accent);
+      color: #052e16;
+      border-color: #16a34a;
+    }
+    .copy-btn {
+      width: auto;
+      margin: 0 0 0 auto;
+      padding: 8px 12px;
+      background: #2563eb;
+      color: #dbeafe;
+      border: 1px solid #1d4ed8;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .response-pane {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      min-height: 100px;
+    }
+    .hidden { display: none; }
+    .status-pill {
+      display: inline-block;
+      border-radius: 999px;
+      padding: 4px 8px;
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .status-ok { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+    .status-err { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .keyvals {
+      display: grid;
+      grid-template-columns: max-content 1fr;
+      gap: 6px 10px;
+      margin-top: 8px;
+      font-size: 14px;
+    }
+    .keyvals .k { color: var(--muted); }
+    .fruit-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 14px;
+    }
+    .fruit-table th, .fruit-table td {
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      padding: 8px 6px;
+    }
+    .fruit-table th { color: var(--muted); font-weight: 600; }
+    .empty {
+      color: var(--muted);
+      font-size: 14px;
+      margin-top: 6px;
+    }
+    .auth-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .auth-status {
+      color: var(--muted);
+      font-size: 13px;
+      margin-right: auto;
+    }
+    .auth-btn {
+      width: auto;
+      margin: 0;
+      padding: 8px 12px;
+      border-radius: 999px;
+    }
+    .auth-login { background: #2563eb; color: #dbeafe; border: 1px solid #1d4ed8; }
+    .auth-logout { background: #475569; color: #e2e8f0; border: 1px solid #334155; }
+    .hero-card .hero-lead { color: var(--muted); font-size: 15px; line-height: 1.5; margin: 0 0 12px 0; }
+    button[type="button"] { width: 100%; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Fruit Store</h1>
+
+    <div class="card" id="cardApiSettings">
+      <label for="baseUrl">API Base URL (API Gateway invoke URL)</label>
+      <input id="baseUrl" type="url" placeholder="https://abc123.execute-api.us-east-1.amazonaws.com/dev" />
+      <div class="small">Saved in your browser. The catalog loads without signing in.</div>
+    </div>
+
+    <div class="card" id="cardAuthBar">
+      <div class="auth-row">
+        <div id="authStatus" class="auth-status">Auth: not checked</div>
+        <button type="button" id="btnSignIn" class="auth-btn auth-login" onclick="login()">Sign in</button>
+        <button type="button" id="btnSignOut" class="auth-btn auth-logout hidden" onclick="logout()">Sign out</button>
+      </div>
+      <div id="authHint" class="small">Sign in as a customer to shop, or as a shop owner to manage inventory.</div>
+    </div>
+
+    <div id="landingView">
+      <div class="card hero-card">
+        <h2 style="margin: 0 0 8px; font-size: 1.25rem;">Today's produce</h2>
+        <p class="hero-lead">
+          Browse the full list without signing in. To place an order or manage stock, use <strong>Sign in</strong> above (Hosted UI redirects back here).
+        </p>
+        <button type="button" onclick="browseCatalogPublic()" style="margin-bottom: 0;">See all fruits</button>
+      </div>
+    </div>
+
+    <div id="shoppingView" class="hidden">
+      <p class="small" style="margin: 0 0 12px">Signed in · customer tools · shop owners see <strong>Inventory</strong> below.</p>
+      <div class="grid">
+        <div class="card">
+          <h3>Browse shelf</h3>
+          <button type="button" onclick="browseCatalogAuthenticated()">Refresh stock list</button>
+        </div>
+        <div class="card">
+          <h3>Look up one item</h3>
+          <input id="getName" placeholder="Fruit name" />
+          <button type="button" onclick="getFruitByName()">Look up</button>
+        </div>
+        <div class="card">
+          <h3>Place order</h3>
+          <input id="orderName" placeholder="Fruit name" />
+          <input id="orderQty" placeholder="Qty" type="number" />
+          <button type="button" onclick="placeOrder()">Submit order</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="adminView" class="hidden">
+      <h2 style="margin: 8px 0 12px; font-size: 1.05rem; color: var(--warn); font-weight: 700;">Inventory · shop owners only</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Add fruit</h3>
+          <input id="addName" placeholder="Name" />
+          <input id="addPrice" placeholder="Price" type="number" step="0.01" />
+          <input id="addQty" placeholder="Quantity" type="number" />
+          <button id="addFruitBtn" type="button" onclick="addFruit()">Add to shelf</button>
+        </div>
+        <div class="card">
+          <h3>Adjust stock</h3>
+          <input id="updName" placeholder="Fruit name" />
+          <select id="updMode">
+            <option value="add">Restock (add qty)</option>
+            <option value="remove">Remove / spoilage</option>
+          </select>
+          <input id="updQty" placeholder="Qty" type="number" />
+          <button id="updateFruitBtn" type="button" onclick="updateFruit()">Apply</button>
+        </div>
+        <div class="card">
+          <h3>Remove fruit</h3>
+          <input id="delName" placeholder="Fruit name" />
+          <button id="deleteFruitBtn" type="button" class="btn-secondary" onclick="deleteFruit()">Delete from shelf</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="cardResponse">
+      <h3 style="margin-top: 0;">Response</h3>
+      <div class="response-toolbar">
+        <button id="prettyBtn" class="toggle-btn active" onclick="setResponseMode('pretty')">Pretty</button>
+        <button id="rawBtn" class="toggle-btn" onclick="setResponseMode('raw')">Raw JSON</button>
+        <button id="copyBtn" class="copy-btn" onclick="copyRawResponse()">Copy JSON</button>
+      </div>
+      <div id="prettyOutput" class="response-pane">Run a request from the panels above.</div>
+      <pre id="rawOutput" class="hidden">Run a request from the panels above.</pre>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const ENV = window.FRUIT_STORE_ENV || {};
+      const defaultAmplifyCdn =
+        "https://cdn.jsdelivr.net/npm/aws-amplify@4.3.46/dist/aws-amplify.min.js";
+
+      /** Hosted UI redirects: match Cognito default (trailing slash) and fix bare *.amplifyapp.com → main.* */
+      function amplifyOAuthRedirectUrl(explicit) {
+        const addMain =
+          ENV.oauthUseAmplifyMainPrefix !== false
+            ? (host) =>
+                /\.amplifyapp\.com$/i.test(host) && !/^main\./i.test(host)
+                  ? `main.${host}`
+                  : host
+            : (host) => host;
+        if (explicit !== null && explicit !== undefined && String(explicit).trim() !== "") {
+          const raw = String(explicit).trim();
+          try {
+            const u = new URL(raw.includes("://") ? raw : `https://${raw}`);
+            u.hostname = addMain(u.hostname);
+            return `${u.origin.replace(/\/+$/, "")}/`;
+          } catch (_) {
+            return raw.endsWith("/") ? raw : `${raw}/`;
+          }
+        }
+        const proto = window.location.protocol;
+        const host = addMain(window.location.hostname);
+        return `${proto}//${host}/`;
+      }
+
+      /**
+       * Both URLs must appear in Cognito (Allowed callback + Allowed sign-out).
+       * SPA uses the trailing-slash form for OAuth; Hosted UI compares logout_uri exactly.
+       * In the console: fruitStoreCognitoSpaUrls()
+       */
+      function amplifySpaRedirectPairForCognito() {
+        const withSlash = amplifyOAuthRedirectUrl(
+          ENV.cognitoRedirectSignIn !== null &&
+            ENV.cognitoRedirectSignIn !== undefined &&
+            String(ENV.cognitoRedirectSignIn).trim() !== ""
+            ? ENV.cognitoRedirectSignIn
+            : null
+        );
+        const noSlash = withSlash.replace(/\/+$/, "");
+        if (!noSlash) return [withSlash];
+        return [noSlash, withSlash];
+      }
+
+      window.fruitStoreCognitoSpaUrls = function () {
+        return amplifySpaRedirectPairForCognito();
+      };
+
+      /** Cognito / Amplify expect oauth.domain as hostname only (no https://). */
+      function cognitoHostedUiHostname() {
+        return String(ENV.cognitoHostedUiDomain || "")
+          .replace(/^https?:\/\//i, "")
+          .replace(/\/+$/, "")
+          .trim();
+      }
+
+      function getAmplifyAuthConfig() {
+        const signInList = amplifySpaRedirectPairForCognito();
+        const signOutExplicit =
+          ENV.cognitoRedirectSignOut !== null &&
+          ENV.cognitoRedirectSignOut !== undefined &&
+          String(ENV.cognitoRedirectSignOut).trim() !== ""
+            ? amplifyOAuthRedirectUrl(ENV.cognitoRedirectSignOut)
+            : null;
+        const signOutList = signOutExplicit
+          ? (() => {
+              const w = signOutExplicit;
+              const n = w.replace(/\/+$/, "");
+              return n === w ? [w] : [n, w];
+            })()
+          : signInList;
+        const pickPrimary = (arr) => arr[arr.length - 1];
+        return {
+          Auth: {
+            region: ENV.awsRegion || "us-east-1",
+            userPoolId: ENV.cognitoUserPoolId,
+            userPoolWebClientId: ENV.cognitoWebClientId,
+            oauth: {
+              domain: cognitoHostedUiHostname(),
+              scope: ENV.cognitoOAuthScopes || ["openid", "email", "profile"],
+              redirectSignIn: pickPrimary(signInList),
+              redirectSignOut: pickPrimary(signOutList),
+              responseType: ENV.cognitoOAuthResponseType || "code"
+            }
+          }
+        };
+      }
+
+      function startApp() {
+    const LS_BASE = ENV.localStorageBaseUrlKey || "fruit_api_base_url";
+    const LS_MODE = ENV.localStorageResponseModeKey || "fruit_api_response_mode";
+
+    const landingView = document.getElementById("landingView");
+    const shoppingView = document.getElementById("shoppingView");
+    const adminView = document.getElementById("adminView");
+    const btnSignIn = document.getElementById("btnSignIn");
+    const btnSignOut = document.getElementById("btnSignOut");
+    const baseUrlInput = document.getElementById("baseUrl");
+    const prettyOutput = document.getElementById("prettyOutput");
+    const rawOutput = document.getElementById("rawOutput");
+    const authStatus = document.getElementById("authStatus");
+    const authHint = document.getElementById("authHint");
+    const prettyBtn = document.getElementById("prettyBtn");
+    const rawBtn = document.getElementById("rawBtn");
+    let lastResponsePayload = { info: "Run a request from the panels above." };
+    let responseMode = localStorage.getItem(LS_MODE) || "pretty";
+    let idToken = "";
+    let isAdmin = false;
+    let loggedIn = false;
+
+    const adminGroupName = ENV.cognitoAdminGroupName || "Admins";
+
+    const AmplifyLib = window.aws_amplify || {};
+    const Amplify = AmplifyLib.Amplify;
+    const Auth = AmplifyLib.Auth;
+    const Hub = AmplifyLib.Hub;
+    Amplify?.configure(getAmplifyAuthConfig());
+
+    baseUrlInput.value = localStorage.getItem(LS_BASE) || "";
+    baseUrlInput.addEventListener("input", () => {
+      localStorage.setItem(LS_BASE, baseUrlInput.value.trim());
+    });
+    setResponseMode(responseMode);
+
+    function refreshChrome() {
+      landingView?.classList.toggle("hidden", loggedIn);
+      shoppingView?.classList.toggle("hidden", !loggedIn);
+      adminView?.classList.toggle("hidden", !loggedIn || !isAdmin);
+      btnSignIn?.classList.toggle("hidden", loggedIn);
+      btnSignOut?.classList.toggle("hidden", !loggedIn);
+    }
+
+    function tryAutoLandingCatalog() {
+      if (!ENV.autoLoadCatalogWhenLoggedOut) return;
+      if (loggedIn) return;
+      if (!baseUrlInput.value.trim()) return;
+      browseCatalogPublic();
+    }
+
+    Hub?.listen("auth", async () => {
+      await checkUser();
+    });
+
+    (async () => {
+      await checkUser();
+      tryAutoLandingCatalog();
+    })();
+
+    baseUrlInput.addEventListener("change", () => {
+      localStorage.setItem(LS_BASE, baseUrlInput.value.trim());
+      tryAutoLandingCatalog();
+    });
+
+    function requiredBaseUrl() {
+      const value = baseUrlInput.value.trim().replace(/\/+$/, "");
+      if (!value) {
+        throw new Error("Set API Base URL first.");
+      }
+      return value;
+    }
+
+    async function callApi(path, method = "GET", body = null, options = {}) {
+      const useAuth = options.attachAuth !== false;
+      const url = requiredBaseUrl() + path;
+      const opts = { method, headers: {} };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      if (useAuth && idToken) {
+        opts.headers["Authorization"] = `Bearer ${idToken}`;
+      }
+
+      const res = await fetch(url, opts);
+      const text = await res.text();
+      let parsed;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch (_) {
+        parsed = text;
+      }
+      const payload = {
+        request: { method, url, body },
+        status: res.status,
+        response: parsed
+      };
+
+      if (!useAuth && method === "GET" && path === "/fruits" && res.status === 401 && authHint) {
+        authHint.innerHTML =
+          '<strong>GET /fruits returned 401.</strong> If the console shows <code>Authorization: NONE</code> on this method, check the REST API endpoint type: ' +
+          "<strong>EDGE</strong> (CloudFront — response may include <code>Via: cloudfront</code>) can still return Cognito Unauthorized; switch to <strong>REGIONAL</strong> in the stack or patch the API and redeploy. " +
+          "Otherwise the stage snapshot may still use Cognito: bump <code>ApiDeployment.Description</code> and update the stack so the deployment replaces.";
+      }
+
+      renderResponse(payload);
+    }
+
+    async function addFruit() {
+      const body = {
+        name: document.getElementById("addName").value,
+        price: Number(document.getElementById("addPrice").value),
+        quantity: Number(document.getElementById("addQty").value)
+      };
+      await wrap(() => callApi("/fruits", "POST", body));
+    }
+    async function browseCatalogPublic() {
+      await wrap(() => callApi("/fruits", "GET", null, { attachAuth: false }));
+    }
+    async function browseCatalogAuthenticated() {
+      await wrap(() => callApi("/fruits", "GET"));
+    }
+    async function getFruitByName() {
+      const name = document.getElementById("getName").value.trim();
+      await wrap(() => callApi(`/fruits/${encodeURIComponent(name)}`, "GET"));
+    }
+    async function updateFruit() {
+      const name = document.getElementById("updName").value.trim();
+      const mode = document.getElementById("updMode").value;
+      const qty = Number(document.getElementById("updQty").value);
+      const body = mode === "add" ? { add_quantity: qty } : { remove_quantity: qty };
+      await wrap(() => callApi(`/fruits/${encodeURIComponent(name)}`, "PUT", body));
+    }
+    async function placeOrder() {
+      const fruitName = document.getElementById("orderName").value.trim();
+      const quantity = Number(document.getElementById("orderQty").value);
+      await wrap(() => callApi("/orders", "POST", { fruit_name: fruitName, quantity }));
+    }
+    async function deleteFruit() {
+      const name = document.getElementById("delName").value.trim();
+      await wrap(() => callApi(`/fruits/${encodeURIComponent(name)}`, "DELETE"));
+    }
+
+    async function wrap(fn) {
+      try {
+        await fn();
+      } catch (err) {
+        renderResponse({ error: err.message });
+      }
+    }
+
+    async function checkUser() {
+      if (!Auth) {
+        authStatus.textContent = "Auth: library not loaded";
+        authHint.textContent = "Amplify Auth library is unavailable. Check script URL/network.";
+        loggedIn = false;
+        refreshChrome();
+        return;
+      }
+      try {
+        const user = await Auth.currentAuthenticatedUser();
+        const payload = user.signInUserSession.idToken.payload || {};
+        const groupsClaim = payload["cognito:groups"] || [];
+        const groups = Array.isArray(groupsClaim)
+          ? groupsClaim
+          : String(groupsClaim)
+              .split(",")
+              .map((x) => x.trim());
+        isAdmin = groups.includes(adminGroupName);
+        idToken = user.signInUserSession.idToken.jwtToken;
+        loggedIn = true;
+        authStatus.textContent = `${payload.email || user.username} · ${isAdmin ? "Shop owner" : "Customer"}`;
+        authHint.textContent = "Signed in · Your session is attached to secured API requests.";
+      } catch (_) {
+        idToken = "";
+        isAdmin = false;
+        loggedIn = false;
+        authStatus.textContent = "Not signed in";
+        authHint.textContent = "Browse the catalog freely. Sign in to order or manage inventory.";
+      }
+      refreshChrome();
+    }
+
+    async function login() {
+      if (!Auth) {
+        renderResponse({ error: "Amplify Auth library not loaded." });
+        authHint.textContent = "Amplify Auth library is unavailable. Check script URL/network.";
+        return;
+      }
+      try {
+        Amplify?.configure(getAmplifyAuthConfig());
+        await Auth.federatedSignIn({ provider: "COGNITO" });
+      } catch (err) {
+        renderResponse({ error: `Login failed: ${err.message}` });
+        authHint.textContent = `Login failed: ${err.message}`;
+      }
+    }
+
+    async function logout() {
+      const cfg = getAmplifyAuthConfig();
+      const host = cfg.Auth.oauth.domain;
+      const clientId = cfg.Auth.userPoolWebClientId;
+      const logoutUri = cfg.Auth.oauth.redirectSignOut;
+
+      idToken = "";
+      isAdmin = false;
+      loggedIn = false;
+      refreshChrome();
+
+      if (Auth) {
+        try {
+          await Auth.signOut();
+        } catch (_) {
+          // Continue to Hosted UI logout so the Cognito session cookie is cleared.
+        }
+      }
+
+      if (host && clientId && logoutUri) {
+        const qs = new URLSearchParams({
+          client_id: clientId,
+          logout_uri: logoutUri
+        });
+        window.location.assign(`https://${host}/logout?${qs.toString()}`);
+        return;
+      }
+
+      authStatus.textContent = "Not signed in";
+      authHint.textContent = "Signed out locally. Set cognitoHostedUiDomain + client id for full Hosted UI logout.";
+      tryAutoLandingCatalog();
+    }
+
+    function setResponseMode(mode) {
+      responseMode = mode;
+      localStorage.setItem(LS_MODE, mode);
+      const isPretty = mode === "pretty";
+      prettyBtn.classList.toggle("active", isPretty);
+      rawBtn.classList.toggle("active", !isPretty);
+      prettyOutput.classList.toggle("hidden", !isPretty);
+      rawOutput.classList.toggle("hidden", isPretty);
+      renderResponse(lastResponsePayload);
+    }
+
+    function renderResponse(payload) {
+      lastResponsePayload = payload;
+      rawOutput.textContent = JSON.stringify(payload, null, 2);
+      prettyOutput.innerHTML = renderPrettyHtml(payload);
+    }
+
+    function renderPrettyHtml(payload) {
+      if (payload.error) {
+        return `<span class="status-pill status-err">Error</span><div>${escapeHtml(payload.error)}</div>`;
+      }
+
+      const status = Number(payload.status || 0);
+      const ok = status >= 200 && status < 300;
+      const response = payload.response;
+      let html = `<span class="status-pill ${ok ? "status-ok" : "status-err"}">HTTP ${escapeHtml(String(status))}</span>`;
+
+      if (Array.isArray(response)) {
+        if (response.length === 0) {
+          return html + `<div class="empty">No fruits found.</div>`;
+        }
+        const rows = response.map((f) => `
+          <tr>
+            <td>${escapeHtml(String(f.name ?? ""))}</td>
+            <td>${escapeHtml(String(f.price ?? ""))}</td>
+            <td>${escapeHtml(String(f.quantity ?? ""))}</td>
+          </tr>
+        `).join("");
+        return html + `
+          <table class="fruit-table">
+            <thead><tr><th>Name</th><th>Price</th><th>Quantity</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        `;
+      }
+
+      if (response && typeof response === "object") {
+        const preferredOrder = [
+          "message", "name", "fruit_name", "price", "quantity",
+          "new_quantity", "ordered_quantity", "remaining_stock",
+          "requested_quantity", "requested_removal"
+        ];
+        const keys = [...new Set([...preferredOrder.filter((k) => k in response), ...Object.keys(response)])];
+        const keyvals = keys.map((k) => `
+          <div class="k">${escapeHtml(k)}</div>
+          <div>${escapeHtml(String(response[k]))}</div>
+        `).join("");
+        return html + `<div class="keyvals">${keyvals}</div>`;
+      }
+
+      return html + `<div>${escapeHtml(String(response ?? ""))}</div>`;
+    }
+
+    async function copyRawResponse() {
+      try {
+        await navigator.clipboard.writeText(rawOutput.textContent || "");
+      } catch (_) {
+        // Ignore clipboard errors in restricted environments.
+      }
+    }
+
+    function escapeHtml(str) {
+      return str
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    }
+
+    Object.assign(window, {
+      login,
+      logout,
+      addFruit,
+      browseCatalogPublic,
+      browseCatalogAuthenticated,
+      getFruitByName,
+      updateFruit,
+      placeOrder,
+      deleteFruit,
+      setResponseMode,
+      copyRawResponse
+    });
+      }
+
+      function loadAmplifyAndStart() {
+        if (window.aws_amplify?.Amplify) {
+          startApp();
+          return;
+        }
+        const u = ENV.amplifyScriptUrl || defaultAmplifyCdn;
+        const script = document.createElement("script");
+        script.src = u;
+        script.onload = () => startApp();
+        script.onerror = () => {
+          const el = document.getElementById("authStatus");
+          if (el) {
+            el.textContent = "Auth: Amplify script failed to load";
+          }
+        };
+        document.head.appendChild(script);
+      }
+
+      loadAmplifyAndStart();
+    })();
+  </script>
+</body>
+</html>

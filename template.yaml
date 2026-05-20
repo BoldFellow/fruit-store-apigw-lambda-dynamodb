@@ -1,0 +1,840 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Fruit Store Inventory API - API Gateway, Lambda, DynamoDB, Streams/SNS alerts,
+  Amplify Hosting shell (upload ZIP / connect repo after deploy), Cognito auth with optional AdminInitialEmail bootstrap.
+
+Conditions:
+  CreateInitialAdminUser:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: AdminInitialEmail
+          - ''
+
+Parameters:
+  StageName:
+    Type: String
+    Default: dev
+    Description: "API Gateway deployment stage name"
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+  TableName:
+    Type: String
+    Default: FruitsTable
+    Description: "DynamoDB table name for storing fruit inventory"
+    AllowedPattern: '[a-zA-Z0-9_-]+'
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: "Email address to receive low-stock and out-of-stock alerts"
+  AmplifyAppName:
+    Type: String
+    Default: FruitStore-UI
+    Description: "AWS Amplify app name for frontend hosting"
+  CognitoDomainPrefix:
+    Type: String
+    Default: fruit-store-auth
+    Description: "Prefix for Cognito Hosted UI domain"
+    AllowedPattern: '[a-z0-9-]+'
+  AdminInitialEmail:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. First shop-owner (email).
+
+      Cognito generates a temporary password and sends an invitation email to this address
+      (cannot be set via CloudFormation; AWS::Cognito::UserPoolUser has no TemporaryPassword property).
+
+      User is added to group Admins. First sign-in (Hosted UI) uses temp password then forces a permanent one.
+
+Resources:
+
+  ### AMPLIFY FRONTEND APP ###
+  AmplifyApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: !Ref AmplifyAppName
+      Platform: WEB
+      CustomRules:
+        - Source: /<*>
+          Target: /index.html
+          Status: 404-200
+
+  AmplifyMainBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt AmplifyApp.AppId
+      BranchName: main
+      Stage: PRODUCTION
+
+  ### COGNITO USER POOL + GROUPS ###
+  CognitoUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-users"
+      AutoVerifiedAttributes:
+        - email
+      UsernameAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+
+  CognitoUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub "${CognitoDomainPrefix}-${AWS::AccountId}"
+      UserPoolId: !Ref CognitoUserPool
+
+  CognitoUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn:
+      - AmplifyMainBranch
+    Properties:
+      UserPoolId: !Ref CognitoUserPool
+      ClientName: FruitStore
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - profile
+      SupportedIdentityProviders:
+        - COGNITO
+      # Managed login redirects — Amplify Hosted uses https://{branch}.{appId}.amplifyapp.com (branch from AmplifyMainBranch).
+      CallbackURLs:
+        - !Sub
+          - 'https://${Branch}.${AppId}.amplifyapp.com'
+          - Branch: !GetAtt AmplifyMainBranch.BranchName
+            AppId: !GetAtt AmplifyApp.AppId
+        - !Sub
+          - 'https://${Branch}.${AppId}.amplifyapp.com/'
+          - Branch: !GetAtt AmplifyMainBranch.BranchName
+            AppId: !GetAtt AmplifyApp.AppId
+      LogoutURLs:
+        - !Sub
+          - 'https://${Branch}.${AppId}.amplifyapp.com'
+          - Branch: !GetAtt AmplifyMainBranch.BranchName
+            AppId: !GetAtt AmplifyApp.AppId
+        - !Sub
+          - 'https://${Branch}.${AppId}.amplifyapp.com/'
+          - Branch: !GetAtt AmplifyMainBranch.BranchName
+            AppId: !GetAtt AmplifyApp.AppId
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_AUTH
+
+  CognitoAdminsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Admins
+      Description: Shop owners with inventory write permissions
+      UserPoolId: !Ref CognitoUserPool
+
+  CognitoCustomersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Customers
+      Description: Customers with read and order permissions
+      UserPoolId: !Ref CognitoUserPool
+
+  CognitoInitialAdminUser:
+    Condition: CreateInitialAdminUser
+    Type: AWS::Cognito::UserPoolUser
+    Properties:
+      UserPoolId: !Ref CognitoUserPool
+      Username: !Ref AdminInitialEmail
+      UserAttributes:
+        - Name: email
+          Value: !Ref AdminInitialEmail
+        - Name: email_verified
+          Value: 'true'
+      # Omit MessageAction — Cognito emails an auto-generated temporary password (desired for CFN bootstrap).
+      DesiredDeliveryMediums:
+        - EMAIL
+
+  CognitoInitialAdminGroupAttachment:
+    Condition: CreateInitialAdminUser
+    Type: AWS::Cognito::UserPoolUserToGroupAttachment
+    DependsOn:
+      - CognitoInitialAdminUser
+    Properties:
+      GroupName: Admins
+      Username: !Ref AdminInitialEmail
+      UserPoolId: !Ref CognitoUserPool
+
+  ### DYNAMODB TABLE ###
+  FruitsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref TableName
+      AttributeDefinitions:
+        - AttributeName: name
+          AttributeType: S
+      KeySchema:
+        - AttributeName: name
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-FruitsTable"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ### LAMBDA EXECUTION ROLE ###
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-LambdaRole"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: DynamoDBFruitStorePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt FruitsTable.Arn
+        - PolicyName: CloudWatchLogsPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: arn:aws:logs:*:*:*
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-LambdaRole"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ### LAMBDA FUNCTION ###
+  FruitStoreFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-FruitStoreHandler"
+      Runtime: python3.9
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref FruitsTable
+      Code:
+        ZipFile: |
+          import json, boto3, os
+          from decimal import Decimal
+          dynamodb = boto3.resource('dynamodb')
+          table = dynamodb.Table(os.environ['TABLE_NAME'])
+          _ex = dynamodb.meta.client.exceptions.ConditionalCheckFailedException
+          class DecimalEncoder(json.JSONEncoder):
+              def default(self, obj):
+                  if isinstance(obj, Decimal):
+                      return int(obj) if obj % 1 == 0 else float(obj)
+                  return super().default(obj)
+          def respond(code, body):
+              return {
+                  'statusCode': code,
+                  'headers': {
+                      'Content-Type': 'application/json',
+                      'Access-Control-Allow-Origin': '*',
+                      'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
+                      'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS'
+                  },
+                  'body': json.dumps(body, cls=DecimalEncoder)
+              }
+          def lambda_handler(event, context):
+              m = event['httpMethod']
+              r = event.get('resource', '')
+              p = event.get('pathParameters') or {}
+              claims = (((event.get('requestContext') or {}).get('authorizer') or {}).get('claims') or {})
+              groups_raw = claims.get('cognito:groups', '')
+              groups = set([g.strip() for g in str(groups_raw).split(',') if g.strip()])
+              is_admin = 'Admins' in groups
+              try:
+                  if m == 'OPTIONS':
+                      return respond(200, {'message': 'CORS preflight OK'})
+                  if r == '/fruits' and m == 'POST' and not is_admin:
+                      return respond(403, {'message': 'Forbidden: Admins group required'})
+                  if r == '/fruits/{name}' and m in ['PUT', 'DELETE'] and not is_admin:
+                      return respond(403, {'message': 'Forbidden: Admins group required'})
+                  if r == '/fruits' and m == 'POST':
+                      b = json.loads(event['body'], parse_float=Decimal)
+                      fruit_name = str(b['name']).strip()
+                      fruit = {**b, 'name': fruit_name}
+                      table.put_item(Item=fruit)
+                      return respond(201, fruit)
+                  if r == '/fruits' and m == 'GET':
+                      return respond(200, table.scan(Limit=100)['Items'])
+                  if r == '/fruits/{name}' and m == 'GET':
+                      res = table.get_item(Key={'name': p['name']})
+                      if 'Item' not in res:
+                          return respond(404, {'message': 'Fruit not found'})
+                      return respond(200, res['Item'])
+                  if r == '/fruits/{name}' and m == 'PUT':
+                      b = json.loads(event['body'], parse_float=Decimal); fname = p['name']
+                      if 'remove_quantity' in b:
+                          rmq = Decimal(str(b['remove_quantity']))
+                          try:
+                              res = table.update_item(Key={'name': fname}, UpdateExpression='ADD quantity :n', ConditionExpression='quantity >= :r', ExpressionAttributeValues={':n': -rmq, ':r': rmq}, ReturnValues='ALL_NEW')
+                              return respond(200, {'message': 'Stale stock removed', 'name': fname, 'new_quantity': res['Attributes'].get('quantity')})
+                          except _ex:
+                              cur = table.get_item(Key={'name': fname}); rem = cur.get('Item', {}).get('quantity', 0)
+                              return respond(409, {'message': 'Cannot remove that quantity — not enough in stock', 'name': fname, 'requested_removal': int(rmq), 'remaining_stock': rem})
+                      else:
+                          add = Decimal(str(b.get('add_quantity', 0)))
+                          res = table.update_item(Key={'name': fname}, UpdateExpression='ADD quantity :a', ExpressionAttributeValues={':a': add}, ReturnValues='ALL_NEW')
+                          return respond(200, {'message': 'Stock updated', 'name': fname, 'new_quantity': res['Attributes'].get('quantity')})
+                  if r == '/fruits/{name}' and m == 'DELETE':
+                      table.delete_item(Key={'name': p['name']})
+                      return respond(200, {'message': 'Fruit removed from inventory'})
+                  if r == '/orders' and m == 'POST':
+                      b = json.loads(event['body'], parse_float=Decimal)
+                      fruit_name = b['fruit_name']
+                      order_qty = Decimal(str(b['quantity']))
+                      try:
+                          res = table.update_item(
+                              Key={'name': fruit_name},
+                              UpdateExpression='ADD quantity :decrement',
+                              ConditionExpression='quantity >= :order_qty',
+                              ExpressionAttributeValues={':decrement': -order_qty, ':order_qty': order_qty},
+                              ReturnValues='ALL_NEW'
+                          )
+                          remaining = res['Attributes'].get('quantity', 0)
+                          msg = 'Order placed. Stock is now empty — time to reorder!' if remaining == 0 else 'Order placed successfully'
+                          return respond(200, {'message': msg, 'fruit_name': fruit_name, 'ordered_quantity': int(order_qty), 'remaining_stock': remaining})
+                      except _ex:
+                          cur = table.get_item(Key={'name': fruit_name}); rem = cur.get('Item', {}).get('quantity', 0)
+                          return respond(409, {'message': 'Out of stock — not enough quantity to fulfil this order', 'fruit_name': fruit_name, 'requested_quantity': int(order_qty), 'remaining_stock': rem})
+                  return respond(400, {'message': 'Unsupported route'})
+              except Exception as e:
+                  print(f'Error: {e}')
+                  return respond(500, {'message': 'Internal server error'})
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-FruitStoreHandler"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ### API GATEWAY REST API ###
+  FruitStoreApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "${AWS::StackName}-FruitStoreAPI"
+      Description: Fruit Store Inventory and Orders API
+      # REGIONAL keeps execute-api.${Region}.amazonaws.com authoritative. EDGE (default when
+      # omitted) fronts the API with CloudFront; anon GET /fruits with NONE auth can incorrectly
+      # return Cognito Unauthorized at the edge even after the deployed stage/export show no JWT.
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-FruitStoreAPI"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ApiGatewayDefault4xxResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResponseType: DEFAULT_4XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        gatewayresponse.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+
+  ApiGatewayDefault5xxResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResponseType: DEFAULT_5XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        gatewayresponse.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+
+  ApiGatewayUnauthorizedResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResponseType: UNAUTHORIZED
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        gatewayresponse.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+
+  ApiGatewayAccessDeniedResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResponseType: ACCESS_DENIED
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        gatewayresponse.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+
+  ### API GATEWAY RESOURCES ###
+  # /fruits  — the inventory collection
+  FruitsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt FruitStoreApi.RootResourceId
+      PathPart: fruits
+      RestApiId: !Ref FruitStoreApi
+
+  # /fruits/{name}  — a single fruit by name
+  SingleFruitResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !Ref FruitsResource
+      PathPart: "{name}"
+      RestApiId: !Ref FruitStoreApi
+
+  # /orders  — customer orders (separate resource because it's a different action)
+  OrdersResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt FruitStoreApi.RootResourceId
+      PathPart: orders
+      RestApiId: !Ref FruitStoreApi
+
+  ### API GATEWAY METHODS ###
+
+  ApiCognitoAuthorizer:
+    Type: AWS::ApiGateway::Authorizer
+    Properties:
+      Name: !Sub "${AWS::StackName}-CognitoAuthorizer"
+      RestApiId: !Ref FruitStoreApi
+      Type: COGNITO_USER_POOLS
+      IdentitySource: method.request.header.Authorization
+      ProviderARNs:
+        - !GetAtt CognitoUserPool.Arn
+
+  # POST /fruits — add a new fruit to inventory
+  FruitsPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref FruitsResource
+      HttpMethod: POST
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref ApiCognitoAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
+
+  # GET /fruits — list all fruits and stock levels
+  FruitsGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref FruitsResource
+      HttpMethod: GET
+      # Public storefront: catalog list (Lambda still restricts writes via groups)
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
+
+  # OPTIONS /fruits — CORS preflight for browser clients
+  FruitsOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref FruitsResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        PassthroughBehavior: WHEN_NO_MATCH
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+            ResponseTemplates:
+              application/json: ''
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+
+  # GET /fruits/{name} — get one fruit by name
+  SingleFruitGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref SingleFruitResource
+      HttpMethod: GET
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref ApiCognitoAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
+
+  # PUT /fruits/{name} — restock a fruit (add quantity)
+  SingleFruitPutMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref SingleFruitResource
+      HttpMethod: PUT
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref ApiCognitoAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
+
+  # DELETE /fruits/{name} — remove a fruit from inventory
+  SingleFruitDeleteMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref SingleFruitResource
+      HttpMethod: DELETE
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref ApiCognitoAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
+
+  # OPTIONS /fruits/{name} — CORS preflight for browser clients
+  SingleFruitOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref SingleFruitResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        PassthroughBehavior: WHEN_NO_MATCH
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,PUT,DELETE,OPTIONS'"
+            ResponseTemplates:
+              application/json: ''
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+
+  # POST /orders — customer places an order (decrements stock atomically)
+  OrdersPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref OrdersResource
+      HttpMethod: POST
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref ApiCognitoAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
+
+  # OPTIONS /orders — CORS preflight for browser clients
+  OrdersOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      ResourceId: !Ref OrdersResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        PassthroughBehavior: WHEN_NO_MATCH
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
+            ResponseTemplates:
+              application/json: ''
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+
+  ### API GATEWAY DEPLOYMENT ###
+  # API Gateway applies method changes to a stage only when you create a NEW deployment.
+  # A static Deployment with unchanged Properties can leave the stage on an old snapshot (e.g. GET /fruits still 401).
+  # Bump Description when API methods change so this resource replaces and the stage picks up updates.
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - FruitsPostMethod
+      - FruitsGetMethod
+      - SingleFruitGetMethod
+      - SingleFruitPutMethod
+      - SingleFruitDeleteMethod
+      - OrdersPostMethod
+      - FruitsOptionsMethod
+      - SingleFruitOptionsMethod
+      - OrdersOptionsMethod
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      Description: !Sub '${AWS::StackName}-${StageName}-deploy-20260503-public-get-fruits'
+
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref FruitStoreApi
+      DeploymentId: !Ref ApiDeployment
+      StageName: !Ref StageName
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-${StageName}"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ### LAMBDA PERMISSION ###
+  LambdaApiGatewayPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt FruitStoreFunction.Arn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FruitStoreApi}/*"
+
+  ### SNS ALERT TOPIC ###
+  # The notification hub — email subscribers get every alert published by the stream processor.
+  FruitStoreAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-FruitStoreAlerts"
+      DisplayName: "Fruit Store Stock Alerts"
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-FruitStoreAlerts"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ### IAM ROLE FOR STREAM PROCESSOR ###
+  # Least-privilege: read stream + publish SNS + write logs. Nothing more.
+  StreamProcessorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-StreamProcessorRole"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StreamProcessorPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - dynamodb:DescribeStream
+                  - dynamodb:ListStreams
+                Resource: !GetAtt FruitsTable.StreamArn
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref FruitStoreAlertsTopic
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: arn:aws:logs:*:*:*
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-StreamProcessorRole"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ### STREAM PROCESSOR LAMBDA ###
+  # Reads DynamoDB Stream events and publishes SNS alerts when stock
+  # crosses below LOW_STOCK_THRESHOLD or hits zero.
+  # See stream_processor.py for the full annotated version.
+  StreamProcessorFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-StreamProcessor"
+      Runtime: python3.9
+      Handler: index.lambda_handler
+      Role: !GetAtt StreamProcessorRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref FruitStoreAlertsTopic
+          LOW_STOCK_THRESHOLD: "10"
+      Code:
+        ZipFile: |
+          import json, boto3, os
+          sns = boto3.client('sns')
+          TOPIC_ARN = os.environ['SNS_TOPIC_ARN']
+          THRESHOLD = int(os.environ.get('LOW_STOCK_THRESHOLD', 10))
+          def lambda_handler(event, context):
+              for record in event['Records']:
+                  if record['eventName'] != 'MODIFY': continue
+                  ni = record['dynamodb'].get('NewImage', {})
+                  oi = record['dynamodb'].get('OldImage', {})
+                  new_qty = int(ni.get('quantity', {}).get('N', 0))
+                  old_qty = int(oi.get('quantity', {}).get('N', 0))
+                  name = ni.get('name', {}).get('S', 'Unknown fruit')
+                  if new_qty == 0:
+                      alert(f'OUT OF STOCK: {name}', f'{name} is now OUT OF STOCK.\nPrevious: {old_qty}\nCurrent: 0\nAction: reorder immediately.')
+                  elif new_qty < THRESHOLD and old_qty >= THRESHOLD:
+                      alert(f'LOW STOCK: {name}', f'{name} stock fell below threshold ({THRESHOLD}).\nPrevious: {old_qty}\nCurrent: {new_qty}')
+          def alert(subject, message):
+              sns.publish(TopicArn=TOPIC_ARN, Subject=subject, Message=message)
+              print(f'Alert: {subject}')
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-StreamProcessor"
+        - Key: ManagedByCloudFormation
+          Value: "true"
+
+  ### EVENT SOURCE MAPPING ###
+  # Wires the DynamoDB Stream to the stream processor.
+  # LATEST = only new events; BisectBatchOnFunctionError isolates bad records.
+  StreamProcessorEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt FruitsTable.StreamArn
+      FunctionName: !GetAtt StreamProcessorFunction.Arn
+      StartingPosition: LATEST
+      BatchSize: 10
+      BisectBatchOnFunctionError: true
+
+Outputs:
+  ApiEndpointUrl:
+    Description: "Fruit Store API Gateway endpoint URL"
+    Value: !Sub "https://${FruitStoreApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"
+    Export:
+      Name: !Sub "${AWS::StackName}-ApiEndpointUrl"
+  DynamoDBTableName:
+    Description: "DynamoDB fruits inventory table name"
+    Value: !Ref FruitsTable
+    Export:
+      Name: !Sub "${AWS::StackName}-TableName"
+  LambdaFunctionArn:
+    Description: "Fruit Store Lambda function ARN"
+    Value: !GetAtt FruitStoreFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaArn"
+  AlertsTopicArn:
+    Description: "SNS topic ARN for low-stock and out-of-stock alerts"
+    Value: !Ref FruitStoreAlertsTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-AlertsTopicArn"
+  AmplifyAppId:
+    Description: "Amplify app ID"
+    Value: !GetAtt AmplifyApp.AppId
+    Export:
+      Name: !Sub "${AWS::StackName}-AmplifyAppId"
+  AmplifyDefaultDomain:
+    Description: "Amplify Hosted SPA hostname (branch.app-id.amplifyapp.com) — same pattern Cognito uses for callbacks"
+    Value: !Sub
+      - '${Branch}.${AppId}.amplifyapp.com'
+      - Branch: !GetAtt AmplifyMainBranch.BranchName
+        AppId: !GetAtt AmplifyApp.AppId
+    Export:
+      Name: !Sub "${AWS::StackName}-AmplifyDefaultDomain"
+  AmplifyHostedSpaHttpsUrl:
+    Description: 'Default redirect example (trailing slash) — register in Cognito if editing manually'
+    Value: !Sub
+      - 'https://${Branch}.${AppId}.amplifyapp.com/'
+      - Branch: !GetAtt AmplifyMainBranch.BranchName
+        AppId: !GetAtt AmplifyApp.AppId
+    Export:
+      Name: !Sub "${AWS::StackName}-AmplifyHostedSpaHttpsUrl"
+  CognitoHostedUiSpaUrlPair:
+    Description: "Both SPA HTTPS URLs — paste into Cognito (callback + sign-out); Amplify/console mismatch on trailing slash is common"
+    Value: !Sub
+      - 'https://${Branch}.${AppId}.amplifyapp.com | https://${Branch}.${AppId}.amplifyapp.com/'
+      - Branch: !GetAtt AmplifyMainBranch.BranchName
+        AppId: !GetAtt AmplifyApp.AppId
+    Export:
+      Name: !Sub "${AWS::StackName}-CognitoHostedUiSpaUrlPair"
+  ManualFrontendHostingNote:
+    Description: "Template does not upload UI files — do this manually after create"
+    Value: >-
+      Amplify app/branch exists empty: deploy web/index.html via Amplify Console (ZIP drag-and-drop or Git),
+      then edit FRUIT_STORE_ENV in web/index.html from Cognito/stack Outputs before upload.
+    Export:
+      Name: !Sub "${AWS::StackName}-ManualFrontendNote"
+  InitialAdminUserProvisioned:
+    Description: "Whether Cognito InitialAdminEmail was added to Admins group by this stack"
+    Value:
+      Fn::If:
+        - CreateInitialAdminUser
+        - 'Yes — check email for Cognito-generated temporary password; first Hosted UI login sets a permanent password.'
+        - 'No — omit AdminInitialEmail to skip bootstrap user (create admins in the Cognito console instead).'
+  CognitoUserPoolId:
+    Description: "Cognito user pool ID"
+    Value: !Ref CognitoUserPool
+    Export:
+      Name: !Sub "${AWS::StackName}-CognitoUserPoolId"
+  CognitoUserPoolClientId:
+    Description: "Cognito app client ID"
+    Value: !Ref CognitoUserPoolClient
+    Export:
+      Name: !Sub "${AWS::StackName}-CognitoUserPoolClientId"
+  CognitoHostedUiDomain:
+    Description: "Cognito Hosted UI domain"
+    Value: !Sub "https://${CognitoDomainPrefix}-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
+    Export:
+      Name: !Sub "${AWS::StackName}-CognitoHostedUiDomain"
