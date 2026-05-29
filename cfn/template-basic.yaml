@@ -133,7 +133,7 @@ Resources:
                               return respond(200, {'message': 'Stale stock removed', 'name': fname, 'new_quantity': res['Attributes'].get('quantity')})
                           except _ex:
                               cur = table.get_item(Key={'name': fname}); rem = cur.get('Item', {}).get('quantity', 0)
-                              return respond(409, {'message': 'Cannot remove that quantity — not enough in stock', 'name': fname, 'requested_removal': int(rmq), 'remaining_stock': rem})
+                              return respond(409, {'message': 'Cannot remove that quantity  -  not enough in stock', 'name': fname, 'requested_removal': int(rmq), 'remaining_stock': rem})
                       else:
                           add = Decimal(str(b.get('add_quantity', 0)))
                           res = table.update_item(Key={'name': fname}, UpdateExpression='ADD quantity :a', ExpressionAttributeValues={':a': add}, ReturnValues='ALL_NEW')
@@ -154,11 +154,11 @@ Resources:
                               ReturnValues='ALL_NEW'
                           )
                           remaining = res['Attributes'].get('quantity', 0)
-                          msg = 'Order placed. Stock is now empty — time to reorder!' if remaining == 0 else 'Order placed successfully'
+                          msg = 'Order placed. Stock is now empty  -  time to reorder!' if remaining == 0 else 'Order placed successfully'
                           return respond(200, {'message': msg, 'fruit_name': fruit_name, 'ordered_quantity': int(order_qty), 'remaining_stock': remaining})
                       except _ex:
                           cur = table.get_item(Key={'name': fruit_name}); rem = cur.get('Item', {}).get('quantity', 0)
-                          return respond(409, {'message': 'Out of stock — not enough quantity to fulfil this order', 'fruit_name': fruit_name, 'requested_quantity': int(order_qty), 'remaining_stock': rem})
+                          return respond(409, {'message': 'Out of stock  -  not enough quantity to fulfil this order', 'fruit_name': fruit_name, 'requested_quantity': int(order_qty), 'remaining_stock': rem})
                   return respond(400, {'message': 'Unsupported route'})
               except Exception as e:
                   print(f'Error: {e}')
@@ -185,7 +185,7 @@ Resources:
           Value: "true"
 
   ### API GATEWAY RESOURCES ###
-  # /fruits  — the inventory collection
+  # /fruits   -  the inventory collection
   FruitsResource:
     Type: AWS::ApiGateway::Resource
     Properties:
@@ -193,7 +193,7 @@ Resources:
       PathPart: fruits
       RestApiId: !Ref FruitStoreApi
 
-  # /fruits/{name}  — a single fruit by name
+  # /fruits/{name}   -  a single fruit by name
   SingleFruitResource:
     Type: AWS::ApiGateway::Resource
     Properties:
@@ -201,7 +201,7 @@ Resources:
       PathPart: "{name}"
       RestApiId: !Ref FruitStoreApi
 
-  # /orders  — customer orders (separate resource because it's a different action)
+  # /orders   -  customer orders (separate resource because it's a different action)
   OrdersResource:
     Type: AWS::ApiGateway::Resource
     Properties:
@@ -211,7 +211,7 @@ Resources:
 
   ### API GATEWAY METHODS ###
 
-  # POST /fruits — add a new fruit to inventory
+  # POST /fruits  -  add a new fruit to inventory
   FruitsPostMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -224,7 +224,7 @@ Resources:
         IntegrationHttpMethod: POST
         Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
 
-  # GET /fruits — list all fruits and stock levels
+  # GET /fruits  -  list all fruits and stock levels
   FruitsGetMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -237,7 +237,7 @@ Resources:
         IntegrationHttpMethod: POST
         Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
 
-  # GET /fruits/{name} — get one fruit by name
+  # GET /fruits/{name}  -  get one fruit by name
   SingleFruitGetMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -250,7 +250,7 @@ Resources:
         IntegrationHttpMethod: POST
         Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
 
-  # PUT /fruits/{name} — restock a fruit (add quantity)
+  # PUT /fruits/{name}  -  restock a fruit (add quantity)
   SingleFruitPutMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -263,7 +263,7 @@ Resources:
         IntegrationHttpMethod: POST
         Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
 
-  # DELETE /fruits/{name} — remove a fruit from inventory
+  # DELETE /fruits/{name}  -  remove a fruit from inventory
   SingleFruitDeleteMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -276,7 +276,7 @@ Resources:
         IntegrationHttpMethod: POST
         Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FruitStoreFunction.Arn}/invocations"
 
-  # POST /orders — customer places an order (decrements stock atomically)
+  # POST /orders  -  customer places an order (decrements stock atomically)
   OrdersPostMethod:
     Type: AWS::ApiGateway::Method
     Properties:
