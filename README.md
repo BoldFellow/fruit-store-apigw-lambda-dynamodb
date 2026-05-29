@@ -27,7 +27,7 @@
 1. **Prerequisites:** AWS account (us-east-1), IAM permissions for API Gateway, Lambda, DynamoDB, S3, IAM
 2. **Basic deploy** — follow [guide-basic.md](guide-basic.md) for the six-endpoint API with no auth
 3. **Full deploy** — follow [guide.md](guide.md) for Cognito auth, DynamoDB Streams, and Amplify hosting
-4. **CFN shortcut** — upload `template-basic.yaml` or `template.yaml` to CloudFormation for automated provisioning
+4. **CFN shortcut** — upload `cfn/template-basic.yaml` or `cfn/template.yaml` to CloudFormation for automated provisioning
 
 ## What you'll destroy at cleanup
 
@@ -49,14 +49,14 @@ aws cloudformation delete-stack --stack-name <stack-name>
 | File | Purpose |
 |---|---|
 | `architecture.png` / `architecture.drawio` | Full architecture diagram (with Cognito, Streams, Amplify) |
-| `template.yaml` | CloudFormation — full stack (Cognito, Amplify, DynamoDB Streams) |
-| `template-basic.yaml` | CloudFormation — basic stack (API GW + Lambda + DynamoDB, no auth) |
+| `cfn/template.yaml` | CloudFormation — full stack (Cognito, Amplify, DynamoDB Streams) |
+| `cfn/template-basic.yaml` | CloudFormation — basic stack (API GW + Lambda + DynamoDB, no auth) |
 | `guide.md` | Full console walkthrough |
 | `guide-basic.md` | Simplified walkthrough — six endpoints, no Cognito |
-| `api/fruit_store_api_handler.py` | Lambda function — handles all six API routes |
-| `api/stream_processor.py` | Lambda function — processes DynamoDB Streams events |
-| `web/index.html` | Static web UI |
-| `web/fruit.zip` | Web UI deployment package for Amplify |
+| `app/api/fruit_store_api_handler.py` | Lambda function — handles all six API routes |
+| `app/api/stream_processor.py` | Lambda function — processes DynamoDB Streams events |
+| `app/web/index.html` | Static web UI |
+| `app/web/fruit.zip` | Web UI deployment package for Amplify |
 
 ## License
 

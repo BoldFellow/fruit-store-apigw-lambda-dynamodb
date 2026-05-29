@@ -271,7 +271,7 @@ Build the event-driven alerts layer manually before adding the website.
 
 ## Step 8: Enable CORS + host the SPA on Amplify Hosting (manual Console path)
 
-Now add the browser client after Streams is working. This lab assumes **Amplify Hosting** serves `web/index.html` (HTTPS), not raw S3 static website buckets.
+Now add the browser client after Streams is working. This lab assumes **Amplify Hosting** serves `app/web/index.html` (HTTPS), not raw S3 static website buckets.
 
 **Suggested Console order for Steps 8 → 9 (avoids rework):**
 
@@ -327,7 +327,7 @@ If the app was created empty or you need to replace `index.html`:
 4. Open the **Hosting default domain** link and confirm the page loads (errors are OK before **`FRUIT_STORE_ENV`** is filled).
 
 ### 8.3 Edit `FRUIT_STORE_ENV` and zip `index.html` at ZIP root
-1. Set **`FRUIT_STORE_ENV`** in **`web/index.html`** (**`awsRegion`**, **`cognitoUserPoolId`**, **`cognitoWebClientId`**, **`cognitoHostedUiDomain`** — see Step 9.8 for the output mapping)
+1. Set **`FRUIT_STORE_ENV`** in **`app/web/index.html`** (**`awsRegion`**, **`cognitoUserPoolId`**, **`cognitoWebClientId`**, **`cognitoHostedUiDomain`** — see Step 9.8 for the output mapping)
 2. Create a ZIP whose root contains **`index.html`** (your earlier issue was nesting the file one folder deep)
 
 ### 8.4 Deploy and test
@@ -383,7 +383,7 @@ This step secures the API and frontend with login + role-based access:
 
 ### 9.3 Create groups and users
 1. In the pool → **Groups** → **Create group**:
-   - Group name **`Admins`** (must match `cognitoAdminGroupName` in `web/index.html`, default **`Admins`**)
+   - Group name **`Admins`** (must match `cognitoAdminGroupName` in `app/web/index.html`, default **`Admins`**)
    - Group name **`Customers`**
 2. **Users** → **Create user** (or invite):
    - Create at least one admin and assign group **`Admins`**
@@ -453,7 +453,7 @@ In `fruit_store_api_handler.py`, enforce:
 
 Implementation reads `event.requestContext.authorizer.claims["cognito:groups"]` and returns `403` if unauthorized.
 
-### 9.8 Configure frontend auth in `web/index.html`
+### 9.8 Configure frontend auth in `app/web/index.html`
 
 **Cognito + region** — edit **`window.FRUIT_STORE_ENV`** near the top of the page (Amplify CDN URL, optional overrides—see comments in-file):
 
@@ -507,7 +507,7 @@ Notable CloudFormation outputs:
 
 **Still manual after `CREATE_COMPLETE`:**
 
-1. **`web/index.html`** — Align **`FRUIT_STORE_ENV`** with outputs; zip **`index.html` at ZIP root**, deploy to Amplify **`main`**, open the Hosted HTTPS URL (`https://main.<AppId>.amplifyapp.com`).
+1. **`app/web/index.html`** — Align **`FRUIT_STORE_ENV`** with outputs; zip **`index.html` at ZIP root**, deploy to Amplify **`main`**, open the Hosted HTTPS URL (`https://main.<AppId>.amplifyapp.com`).
 2. **API changes** — If you edit **`AWS::ApiGateway::Method`** resources and `aws cloudformation deploy` leaves **`ApiDeployment`** unchanged, bump **`ApiDeployment`** **`Description`** in the YAML so AWS replaces **`AWS::ApiGateway::Deployment`** and publishes a new snapshot to **`ApiStage`**.
 3. **`AdminInitialEmail`** — Optional one-time **Admins** bootstrap: Cognito emails an invitation with an **AWS-generated** temporary password; first Hosted UI sign-in replaces it.
 
@@ -523,4 +523,4 @@ This lab implements a fruit inventory API (**API Gateway** → **Lambda** → **
 | **Lambda (`fruit_store_api_handler.py`)** | Parses `resource` + `httpMethod`, applies RBAC with `cognito:groups`, talks to DynamoDB |
 | **DynamoDB** | Single-table inventory keyed by `name`; stream drives stock alerts |
 
-The console steps above mirror what the **`FuitStore - Cognito Amplify … - with Streams`** template codifies—including **REGIONAL**, **anonymous catalog `GET`**, **`ApiDeployment`** replacement semantics, dual SPA URLs for Hosted UI—and match **`web/index.html`** + **`fruit_store_api_handler.py`** in this folder.
+The console steps above mirror what the **`FuitStore - Cognito Amplify … - with Streams`** template codifies—including **REGIONAL**, **anonymous catalog `GET`**, **`ApiDeployment`** replacement semantics, dual SPA URLs for Hosted UI—and match **`app/web/index.html`** + **`app/api/fruit_store_api_handler.py`** in this repo.
